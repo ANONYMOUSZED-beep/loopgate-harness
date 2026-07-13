@@ -10,9 +10,10 @@ it:
 
   2. SAFETY guards -- conservative rules that accept some false positives to stop a costly failure an
      agent-in-the-loop can cause: an infinite `while` (continue_in_while_loop), a runtime arity crash
-     from a dynamic splat (dynamic_star_call), or dynamic runtime-state mutation
-     (objects_injected_into_runtime_memory). Do NOT remove a safety guard as "just style": the false
-     positives ARE the price of the guard, and the failure it prevents is worse than the friction.
+     from a dynamic splat (dynamic_star_call), or dynamic runtime-state mutation and its gateways
+     (dynamic_state_mutation for setattr/delattr, hidden_signature_star_args for the **kwargs gateway,
+     objects_injected_into_runtime_memory for globals/locals/vars). Do NOT remove a safety guard as
+     "just style": the false positives ARE the price of the guard, and the failure it prevents is worse.
 
 OPTIONAL for humans to use or edit. Agents in the loop cannot: this file is in `FORBIDDEN_FILES` at
 `harness/gate.py`. Add a house rule by writing a one-node function (look at ONE node, return a complaint
@@ -124,6 +125,58 @@ def dynamic_star_call(node: ast.AST) -> str | None:
     return None
 
 
+def hidden_signature_star_args(node: ast.AST) -> str | None:
+    """SAFETY GUARD (bucket 2) -- do not drop this as "style". Flag a def declaring *args or **kwargs.
+
+    Beyond hiding the signature, `**kwargs` is the standard GATEWAY to dynamic/opaque state: the common
+    `self.__dict__.update(kwargs)` / `for k, v in kwargs.items(): setattr(self, k, v)` pattern injects
+    attributes chosen at RUNTIME, bypassing the class's declared fields and type checking (the sibling
+    `dynamic_state_mutation` guard catches the setattr side). `*args`/`**kwargs` alone is not the
+    mutation, but banning the gateway is the conservative call for agent containment. Named parameters
+    keep the callable's contract visible and checkable. This flags decorators/wrappers/forwarding too --
+    intent is not AST-detectable -- the accepted price of closing the gateway.
+
+    Example:
+        def send(*args, **kwargs): ...  -> flagged: caller can't see the contract; opaque-state gateway
+        def send(to, subject): ...      -> fine: the parameters are spelled out
+
+    Args:
+        node: One piece of the parsed code to look at.
+
+    Returns:
+        A message when the function declares *args or **kwargs, otherwise None.
+    """
+    if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and (node.args.vararg or node.args.kwarg):
+        return "'*args'/'**kwargs' hide the signature and gateway dynamic state; use explicit parameters"
+    return None
+
+
+def dynamic_state_mutation(node: ast.AST) -> str | None:
+    """SAFETY GUARD (bucket 2). Flag a builtin `setattr()`/`delattr()` call: dynamic attribute mutation.
+
+    `setattr(obj, name, value)` sets an attribute chosen at RUNTIME, bypassing the class's declared
+    fields -- no tool can track what state is set, and it defeats type checking and any validator the
+    class defines. `delattr()` is the same for removal. This is the runtime object-mutation escape
+    hatch; the readable alternative is a plain `obj.attr = value` or a dict. Only the BUILTIN bare call
+    is flagged (`setattr(...)`), never a method call like `monkeypatch.setattr(...)`. It deliberately
+    does NOT flag `__dict__` writes: the harness itself needs `node.__dict__["parent"]` as a typed
+    escape (a plain `.parent =` fails pyright strict), so flagging it would trip the harness's own code.
+
+    Args:
+        node: One piece of the parsed code to look at.
+
+    Returns:
+        A message when the node is a builtin setattr()/delattr() call, otherwise None.
+    """
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id in {"setattr", "delattr"}
+    ):
+        return "Dynamic 'setattr'/'delattr' mutates object state at runtime; set the attribute directly"
+    return None
+
+
 def overcomplex_lambda(node: ast.AST) -> str | None:
     """Flag a lambda whose body carries branching or boolean logic (a conditional or and/or chain).
     Ruff E731 only catches a lambda assigned to a name; a `key=lambda x: a if c else b` slips past it.
@@ -200,20 +253,22 @@ def lazy_assert(node: ast.AST) -> str | None:
 
 
 def objects_injected_into_runtime_memory(node: ast.AST) -> str | None:
-    """Check ast.Call nodes to find name calls that manipulate global state.
-    Python keeps internal memory dictionary of each current variable/function. Do not allow calling globals()
-    or locals() to grab/inject variables to runtime (instead of writing e.g. a dict).
+    """SAFETY GUARD (bucket 2). Flag a builtin globals()/locals()/vars() call that pokes the namespace.
+
+    Python keeps an internal dict of each scope's variables. Calling globals()/locals()/vars() to
+    grab or inject variables at runtime bypasses normal binding and defeats static analysis -- write an
+    explicit dict instead. Only the bare builtin call is flagged, never a method call like `obj.vars()`.
 
     Args:
         node: The AST node under inspection.
 
     Returns:
-        A complaint if the node calls globals()/locals(), else None.
+        A complaint if the node calls globals()/locals()/vars(), else None.
     """
     if (
         isinstance(node, ast.Call)
         and isinstance(node.func, ast.Name)
-        and node.func.id in {"globals", "locals"}
+        and node.func.id in {"globals", "locals", "vars"}
     ):
         return "Dynamic injection of memory registry spotted"
     return None
@@ -266,6 +321,8 @@ CHECKS: dict[str, Check] = {
     "redundant_trailing_continue": redundant_trailing_continue,
     "continue_in_while_loop": continue_in_while_loop,
     "dynamic_star_call": dynamic_star_call,
+    "hidden_signature_star_args": hidden_signature_star_args,
+    "dynamic_state_mutation": dynamic_state_mutation,
     "overcomplex_lambda": overcomplex_lambda,
     "nested_ternary": nested_ternary,
     "pointless_class": pointless_class,

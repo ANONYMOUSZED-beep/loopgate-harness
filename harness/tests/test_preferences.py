@@ -128,6 +128,45 @@ def test_dynamic_star_flagged_alongside_normal_args_and_on_methods() -> None:
     assert len(complaints("dynamic_star_call", "f(*xs, *ys)\n")) == 1  # returns on the first splat
 
 
+# --------------------------------------------------------------------------- hidden signature star args
+
+
+def test_hidden_signature_star_args_flagged() -> None:
+    """A def declaring *args or **kwargs is flagged (strict, no wrapper exemption)."""
+    assert len(complaints("hidden_signature_star_args", "def f(*args, **kwargs):\n    return args\n")) == 1
+    assert len(complaints("hidden_signature_star_args", "def g(*args):\n    return args\n")) == 1
+    assert len(complaints("hidden_signature_star_args", "def h(**kwargs):\n    return kwargs\n")) == 1
+
+
+def test_hidden_signature_flags_async_and_decorated() -> None:
+    """Async and decorated defs with *args/**kwargs are flagged too (intent isn't AST-detectable)."""
+    assert complaints("hidden_signature_star_args", "async def f(*args):\n    return args\n")
+    assert complaints("hidden_signature_star_args", "@deco\ndef w(*args, **kwargs):\n    return 1\n")
+
+
+def test_explicit_signature_and_separators_not_flagged() -> None:
+    """Named params, and the bare '*'/'/'separators, are not *args/**kwargs and are not flagged."""
+    assert complaints("hidden_signature_star_args", "def f(x, y):\n    return x\n") == []
+    assert complaints("hidden_signature_star_args", "def f(a, *, b):\n    return b\n") == []  # kw-only sep
+    assert complaints("hidden_signature_star_args", "def f(a, b, /):\n    return a\n") == []  # pos-only sep
+
+
+# --------------------------------------------------------------------------- dynamic state mutation
+
+
+def test_setattr_and_delattr_flagged() -> None:
+    """A builtin setattr()/delattr() call (dynamic attribute mutation) is flagged."""
+    assert len(complaints("dynamic_state_mutation", "setattr(obj, name, value)\n")) == 1
+    assert len(complaints("dynamic_state_mutation", "delattr(obj, name)\n")) == 1
+
+
+def test_method_setattr_and_plain_assignment_not_flagged() -> None:
+    """A method call (monkeypatch.setattr) and a plain obj.attr = v are NOT flagged."""
+    assert complaints("dynamic_state_mutation", "monkeypatch.setattr(obj, 'x', 1)\n") == []
+    assert complaints("dynamic_state_mutation", "obj.attr = 1\n") == []
+    assert complaints("dynamic_state_mutation", "sorted(items)\n") == []
+
+
 # --------------------------------------------------------------------------- overcomplex lambda
 
 
@@ -230,10 +269,11 @@ def test_lazy_assert_flagged() -> None:
     assert complaints("lazy_assert", "assert real_condition\n") == []  # a real check passes
 
 
-def test_globals_and_locals_injection_flagged() -> None:
-    """Calling globals()/locals() to poke the runtime registry is flagged; a plain call is not."""
+def test_globals_locals_and_vars_injection_flagged() -> None:
+    """Calling globals()/locals()/vars() to poke the runtime registry is flagged; a plain call is not."""
     assert complaints("objects_injected_into_runtime_memory", "globals()['x'] = 1\n")
     assert complaints("objects_injected_into_runtime_memory", "locals()\n")
+    assert complaints("objects_injected_into_runtime_memory", "vars()\n")
     assert complaints("objects_injected_into_runtime_memory", "sorted(items)\n") == []
 
 
