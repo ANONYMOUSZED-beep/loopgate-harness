@@ -140,10 +140,13 @@ looks green.
 
 - **Wheel ships:** `harness/*.py` (runtime) + `ralph.sh` + `ralph.ps1` + `templates/*.toml`.
   **Excludes:** `harness/tests/`, `.github/`, `scratchpad/`.
-- **Never ship/collect harness tests into a consumer.** pytest doesn't collect `site-packages` by
-  default, but don't rely on it — exclude them and scope the user's `testpaths` to *their* tests. The
-  harness is trusted, pre-verified code (you don't run numpy's tests in your project). Holds in both
-  modes — even greenfield scopes the user's gate to the user's code.
+- **Never ship/collect the harness MACHINERY tests** (`test_gate.py`, `test_cli.py`, `test_ralph.py`,
+  `test_integration.py`) into a consumer — they cover installed-package code the user doesn't own
+  (trusted, pre-verified; you don't run numpy's tests in your project). pytest doesn't collect
+  `site-packages` by default, but don't rely on it — exclude them and scope the user's `testpaths` to
+  *their* tests. NOTE the ownership line: the preferences tests are the exception — `preferences.py` is
+  copied into and owned by the user, so `test_preferences.py`/`test_properties.py` DO ship and run (see
+  §8). Holds in both modes — even greenfield scopes the user's gate to the user's own code + preferences.
 - **No session-scoped `conftest.py` may ship or run in a consumer session** (the fitpick footgun: a
   `pytest_sessionstart` that re-invokes the toolchain).
 - **Invariant:** the harness's own tests must always **fake the Popen seam** (`fake_popen`) — no real
@@ -156,10 +159,16 @@ looks green.
 - `install` **places `preferences.py` in the user's repo in a separate, clearly-named directory** (so
   its purpose is obvious), and `gate.py` imports it **from the user's project** (configurable path),
   not from the wheel — otherwise a pip-installed user can't edit it.
-- **`test_preferences.py` is colocated next to `preferences.py`.**
-- **`test_properties.py` ships alongside them too**, as the canonical Hypothesis-test example (it is how
-  to set up property tests, not only how preferences is tested). It is reference/example material and
-  stays OUT of the user's *enforced* testpaths and coverage (per §7 — users don't inherit our tests).
+- **`test_preferences.py` and `test_properties.py` ship next to `preferences.py` AND run as part of the
+  user's suite** — the user owns and edits `preferences.py`, so its tests are theirs. `preferences.py`
+  is under the gate (its dir is added to `source_roots`), so an edit that breaks a check fails its test:
+  the safety net that makes editing checks safe. This is NOT a contradiction with §7 — the line is
+  OWNERSHIP. Machinery tests (§7) cover installed-package code the user doesn't own, so they stay out;
+  preferences tests cover the user's own copied-in file, so they run.
+- **`test_properties.py` doubles as the canonical Hypothesis example.** It is mixed: its preferences
+  property tests cover the user's `preferences.py`; its gate property tests exercise the installed
+  `harness.gate` (harmless — they pass and demonstrate the pattern; harness code isn't in the user's
+  coverage source). Split the two only if purity is wanted later.
 - **Messaging is the docstrings** in `preferences.py`/`test_preferences.py` — no extra copy. The module
   docstring splits checks into two buckets and says which may be softened.
 - **Default check set:** every shipped check is additive (no tool already flags it) and is either a
