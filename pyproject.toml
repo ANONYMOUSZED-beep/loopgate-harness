@@ -33,12 +33,58 @@ packages = ["harness"]
 # ==============================================================================
 # Ralph Harness Configuration  (read at runtime by harness/gate.py)
 # ==============================================================================
-# Single source of truth for the gate's check commands. gate.py reads these (guarded: a missing or
-# malformed table falls back to the built-in COMMIT_CHECKS/FULL_CHECKS defaults, so a bad read can
-# never break the gate). This file is in the gate's forbidden set, so an agent in the loop cannot edit
-# it to weaken its own leash. Each check is `name = [argv...]`, run exactly as CI runs it; a name
-# containing "format" is a report, not a blocker. The effective gate = preflight + gate.
-# (Forbidden file/dir/pattern sets move here in a later step; today they still live in gate.py.)
+# Single source of truth for the gate. gate.py reads these (guarded: a missing or malformed table
+# falls back to the built-in defaults, so a bad read can never break the gate). This file is in the
+# gate's forbidden set, so an agent in the loop cannot edit it to weaken its own leash.
+#   forbidden_*   -> the containment sets ejected/scanned under RALPH_LOOP (REPLACE, not merge:
+#                    install writes the complete resolved set). Delete an entry to allow it.
+#   preflight     -> fast pre-commit checks; gate -> full pre-push/CI checks. effective gate =
+#                    preflight + gate. Each check is `name = [argv...]`, run exactly as CI runs it;
+#                    a name containing "format" is a report, not a blocker.
+
+[tool.ralph]
+forbidden_dirs = ["harness/", "tests/harness/", ".githooks/", ".github/"]
+forbidden_files = [
+    "agents.md",
+    "pyproject.toml",
+    "docs/prompt.md",
+    "docs/plan.md",  # delete or comment out to let agents manage the vision
+    "uv.lock",
+    "pytest.ini",
+    "tox.ini",
+    "setup.cfg",
+    ".coveragerc",
+    "ruff.toml",
+    ".ruff.toml",
+    ".semgrepignore",
+    "pyrightconfig.json",
+    ".pylintrc",
+    ".gitmodules",
+]
+forbidden_patterns = [
+    "# noqa",
+    "# flake8",
+    "type: ignore",
+    "type:ignore",
+    "no_type_check",
+    "pyright: ignore",
+    "from typing import any",
+    "from typing import cast",
+    "from typing import no_type_check",
+    "mypy: ignore",
+    "pragma: no cover",
+    "// eslint-disable",
+    "ts-ignore",
+    "ts-nocheck",
+    "ts-expect-error",
+    "--no-verify",
+    "hookspath",
+    "pytest.mark.skip",
+    "fail_under",
+    "cov-fail-under",
+    "# pylint:",
+    "pytest.mark.xfail",
+]
 
 # Fast pre-commit checks.
 [tool.ralph.preflight]

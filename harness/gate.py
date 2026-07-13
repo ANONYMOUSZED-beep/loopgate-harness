@@ -10,6 +10,7 @@ import os
 import subprocess
 import sys
 import tomllib
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -195,10 +196,12 @@ def run_non_human_checks(repo: Path) -> list[str]:
     if not staged:
         colorize("EMPTY COMMIT", "nothing staged: do real work, do not commit empty")
         return problems  # yell, but don't block
+    forbidden_files = forbidden_from(repo, "forbidden_files", FORBIDDEN_FILES)
+    forbidden_dirs = forbidden_from(repo, "forbidden_dirs", FORBIDDEN_DIRS)
     forbidden = [
         path
         for path in staged
-        if path.casefold() in FORBIDDEN_FILES or path.casefold().startswith(FORBIDDEN_DIRS)
+        if path.casefold() in forbidden_files or path.casefold().startswith(forbidden_dirs)
     ]
     if forbidden:
         run_git(repo, ["reset", "-q", "HEAD", "--", *forbidden])
@@ -207,7 +210,7 @@ def run_non_human_checks(repo: Path) -> list[str]:
     return problems
 
 
-def check_for_bad_patterns(repo: Path) -> list[str]:
+def check_for_bad_patterns(repo: Path, patterns: Iterable[str] | None = None) -> list[str]:
     """Check staged files for banned patterns and user-preference breaks (agent-in-loop containment).
     Does not unstage anything. Later, if any problem lands in { "fail": ... } the commit is blocked.
 
@@ -215,10 +218,14 @@ def check_for_bad_patterns(repo: Path) -> list[str]:
 
     Args:
         repo: Working directory the non-human is working in.
+        patterns: Banned patterns to scan for; None resolves them from `[tool.ralph]` (fallback default).
 
     Returns:
         The banned-pattern hits plus any preference violations found in the staged files.
     """
+    banned = patterns
+    if banned is None:
+        banned = forbidden_from(repo, "forbidden_patterns", FORBIDDEN_PATTERNS)
     # Scan every staged file type (code, config, shell — the real bypass surface) except .md prose,
     # where a legitimate 'noqa' / 'type: ignore' quoted in docs is a false positive, not a bypass.
     diff_args = ["diff", "--cached", "--unified=0", "--", ".", ":(exclude)*.md"]
@@ -227,7 +234,7 @@ def check_for_bad_patterns(repo: Path) -> list[str]:
     problems = [
         f"'{pattern}' line: {line[1:].strip()}"
         for line in staged_lines
-        for pattern in FORBIDDEN_PATTERNS
+        for pattern in banned
         if line.startswith("+") and not line.startswith("+++") and pattern.casefold() in line.casefold()
     ]
     staged_python = run_git(
@@ -299,6 +306,29 @@ def checks_from(repo: Path, section: str, default: dict[str, list[str]]) -> dict
         if hasattr(argv, "__iter__") and not isinstance(argv, str):
             built[str(name)] = [str(part) for part in list(argv)]
     return built or default
+
+
+def forbidden_from(repo: Path, key: str, default: Iterable[str]) -> tuple[str, ...]:
+    """Effective `[tool.ralph]` forbidden set for KEY as a tuple, or DEFAULT (guarded).
+
+    Returns a tuple because `str.startswith` (forbidden_dirs) needs one, and `in` / iteration
+    (forbidden_files / forbidden_patterns) work on a tuple too. DEFAULT is read at CALL time, so a test
+    that monkeypatches the module-level FORBIDDEN_* still takes effect on a repo with no `[tool.ralph]`.
+    Semantics are REPLACE, not merge: install writes the complete resolved set, so the block is the
+    effective policy; the module FORBIDDEN_* are only the fallback when the config is absent.
+
+    Args:
+        repo: Repository root to read `[tool.ralph]` from.
+        key: "forbidden_files", "forbidden_dirs", or "forbidden_patterns".
+        default: The built-in set to fall back to when the config key is absent or malformed.
+
+    Returns:
+        The config entries as a tuple of strings, or `tuple(default)` when absent or unusable.
+    """
+    value: Any = load_ralph_table(repo).get(key)
+    if not hasattr(value, "__iter__") or isinstance(value, str):
+        return tuple(default)
+    return tuple(str(item) for item in list(value))
 
 
 def run_preflight(repo: Path) -> dict[str, list[str]]:

@@ -314,6 +314,40 @@ def test_run_gate_runs_config_preflight_plus_gate(monkeypatch: pytest.MonkeyPatc
     assert seen["checks"] == {"a": ["x"], "b": ["y"]}
 
 
+def test_forbidden_from_uses_config(tmp_path: Path) -> None:
+    """forbidden_from returns the config list (as a tuple, order preserved) when present."""
+    write_ralph(tmp_path, '[tool.ralph]\nforbidden_files = ["a.txt", "b.txt"]\n')
+    assert gate.forbidden_from(tmp_path, "forbidden_files", gate.FORBIDDEN_FILES) == ("a.txt", "b.txt")
+
+
+def test_forbidden_from_falls_back_when_absent(tmp_path: Path) -> None:
+    """forbidden_from returns the default (as a tuple) when the key is absent."""
+    assert gate.forbidden_from(tmp_path, "forbidden_dirs", gate.FORBIDDEN_DIRS) == tuple(gate.FORBIDDEN_DIRS)
+
+
+def test_forbidden_from_rejects_non_list(tmp_path: Path) -> None:
+    """A non-list forbidden value (a string) falls back to the default rather than iterating chars."""
+    write_ralph(tmp_path, '[tool.ralph]\nforbidden_files = "not a list"\n')
+    assert gate.forbidden_from(tmp_path, "forbidden_files", gate.FORBIDDEN_FILES) == tuple(
+        gate.FORBIDDEN_FILES
+    )
+
+
+def test_run_non_human_checks_ejects_config_forbidden_file(git_repo: Path) -> None:
+    """A path listed only in [tool.ralph].forbidden_files (not the default set) is ejected."""
+    write_ralph(git_repo, '[tool.ralph]\nforbidden_files = ["secret.txt"]\n')
+    stage(git_repo, "secret.txt", "data\n")
+    gate.run_non_human_checks(git_repo)
+    assert "secret.txt" not in staged(git_repo)
+
+
+def test_check_for_bad_patterns_uses_config_forbidden_patterns(git_repo: Path) -> None:
+    """A pattern listed only in [tool.ralph].forbidden_patterns is caught on an added line."""
+    write_ralph(git_repo, '[tool.ralph]\nforbidden_patterns = ["zzznope"]\n')
+    stage(git_repo, "src/mod.py", "x = 1  # zzznope\n")
+    assert any("zzznope" in problem for problem in gate.check_for_bad_patterns(git_repo))
+
+
 # --------------------------------------------------------------------------- containment (loop only)
 
 
