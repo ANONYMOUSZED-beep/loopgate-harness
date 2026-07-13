@@ -49,27 +49,12 @@ jobs:
       - name: uv Sync Dependencies
         run: uv sync
 
-      - name: Ruff Lint
-        run: uv run --no-cache --no-sync ruff check --show-fixes .
-
-      - name: Ruff Format Check
-        run: uv run --no-sync ruff format --check
-        continue-on-error: true # never fail the build
-
-      - name: Complexipy Cognitive Check
-        run: uv run --no-sync complexipy . --no-ignore --report-ignored --suggest-refactors --sort file_name
-
-      - name: Pylint Structural Rules
-        run: uv run --no-sync pylint src harness
-
-      - name: Pyright Type Check
-        run: uv run --no-sync pyright --outputjson
-
-      - name: Semgrep Security Scan
-        run: uv run --no-sync semgrep scan --error --config auto --config p/secrets --exclude-rule yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag .
-
-      - name: Tests with Coverage Gate
-        run: uv run --no-cache --no-sync pytest --cov --cov-report=term-missing --cov-fail-under=100
+      # Single source of truth: the gate's checks live in [tool.ralph] and run via `harness gate`.
+      # CI no longer lists the tool commands, so it cannot drift from the local gate (there is no
+      # copy to drift). The format report never blocks (its name contains "format"); every other
+      # check blocks on a nonzero exit. Edit the checks in pyproject.toml, not here.
+      - name: Gate (runs [tool.ralph] checks; same as the local pre-push gate)
+        run: uv run harness gate
 
   # The full gate above runs once on Linux.
   # This job runs on Windows we can't run. It only proves install + collection work.

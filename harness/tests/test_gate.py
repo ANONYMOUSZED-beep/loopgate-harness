@@ -162,26 +162,16 @@ def test_security_check_uses_semgrep_and_blocks_on_findings(
     assert gate.run_checks(git_repo, {"security": command}) == {"pass": [], "fail": ["security"]}
 
 
-# ------------------------------------------------------------------------- local gate ⊇ CI parity
+# ------------------------------------------------------------------------- CI invokes the gate
 
 
-def test_ci_runs_every_local_gate_check() -> None:
-    """CI is the unbypassable backstop, so every local gate command must appear verbatim in ci.yml.
-    If a check drifts or gets dropped from CI, it stops being enforced there — this catches that.
+def test_ci_invokes_harness_gate() -> None:
+    """CI runs the gate through the harness (`harness gate`), so there is no per-command copy in ci.yml
+    to drift from [tool.ralph] -- the whole point of the single source. This only guards that CI still
+    invokes the gate at all; the checks themselves are pinned by the [tool.ralph] tests above.
     """
     ci = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-    for name, command in gate.FULL_CHECKS.items():
-        if "format" in name:
-            continue  # format is a report, not a gate; its ci sync is checked separately below
-        assert " ".join(command) in ci, f"{name} is in the local gate but not in ci.yml"
-
-
-def test_ci_runs_the_format_report() -> None:
-    """The format report is not a gate, but it must still run in CI (as a continue-on-error step) so
-    the local report and CI stay in sync.
-    """
-    ci = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-    assert " ".join(gate.COMMIT_CHECKS["ruff format (no fail)"]) in ci  # same ruff format --check in ci.yml
+    assert "harness gate" in ci
 
 
 # --------------------------------------------------------------------- run_gate vs run_preflight routing
