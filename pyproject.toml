@@ -31,6 +31,37 @@ build-backend = "hatchling.build"
 packages = ["harness"]
 
 # ==============================================================================
+# Ralph Harness Configuration  (read at runtime by harness/gate.py)
+# ==============================================================================
+# Single source of truth for the gate's check commands. gate.py reads these (guarded: a missing or
+# malformed table falls back to the built-in COMMIT_CHECKS/FULL_CHECKS defaults, so a bad read can
+# never break the gate). This file is in the gate's forbidden set, so an agent in the loop cannot edit
+# it to weaken its own leash. Each check is `name = [argv...]`, run exactly as CI runs it; a name
+# containing "format" is a report, not a blocker. The effective gate = preflight + gate.
+# (Forbidden file/dir/pattern sets move here in a later step; today they still live in gate.py.)
+
+# Fast pre-commit checks.
+[tool.ralph.preflight]
+"ruff lint" = ["uv", "run", "--no-cache", "--no-sync", "ruff", "check", "--show-fixes", "."]
+"ruff format (no fail)" = ["uv", "run", "--no-sync", "ruff", "format", "--check"]
+"complexipy" = [
+    "uv", "run", "--no-sync", "complexipy", ".",
+    "--no-ignore", "--report-ignored", "--suggest-refactors", "--sort", "file_name",
+]
+
+# Full pre-push / CI checks, added on top of preflight.
+[tool.ralph.gate]
+"types" = ["uv", "run", "--no-sync", "pyright", "--outputjson"]
+"pylint" = ["uv", "run", "--no-sync", "pylint", "src", "harness"]
+"security" = [
+    "uv", "run", "--no-sync", "semgrep", "scan", "--error",
+    "--config", "auto", "--config", "p/secrets",
+    "--exclude-rule", "yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag",
+    ".",
+]
+"pytest" = ["uv", "run", "--no-cache", "--no-sync", "pytest", "--cov", "--cov-report=term-missing", "--cov-fail-under=100"]
+
+# ==============================================================================
 # Pyright Configuration
 # ==============================================================================
 [tool.pyright]

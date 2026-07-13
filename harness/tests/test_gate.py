@@ -241,6 +241,79 @@ def test_run_gate_delegates_to_run_checks_with_full_checks(
     assert result == {"pass": ["types"], "fail": []}
 
 
+# ---------------------------------------------------------------- [tool.ralph] config-driven checks
+
+
+def write_ralph(repo: Path, body: str) -> None:
+    """Write a pyproject.toml containing BODY into the repo."""
+    (repo / "pyproject.toml").write_text(body, encoding="utf-8")
+
+
+def test_load_ralph_table_missing_pyproject_returns_empty(tmp_path: Path) -> None:
+    """No pyproject.toml -> empty table (guarded; the gate falls back to its built-in defaults)."""
+    assert gate.load_ralph_table(tmp_path) == {}
+
+
+def test_load_ralph_table_malformed_toml_returns_empty(tmp_path: Path) -> None:
+    """Malformed TOML is swallowed by the guard and returns {} rather than crashing the gate."""
+    write_ralph(tmp_path, "this is not [valid toml")
+    assert gate.load_ralph_table(tmp_path) == {}
+
+
+def test_load_ralph_table_reads_the_table(tmp_path: Path) -> None:
+    """A present [tool.ralph] table is read back."""
+    write_ralph(tmp_path, '[tool.ralph.preflight]\n"ruff lint" = ["ruff", "check"]\n')
+    assert gate.load_ralph_table(tmp_path) == {"preflight": {"ruff lint": ["ruff", "check"]}}
+
+
+def test_checks_from_uses_config_section(tmp_path: Path) -> None:
+    """checks_from returns the config section's commands when present."""
+    write_ralph(tmp_path, '[tool.ralph.preflight]\n"ruff lint" = ["ruff", "check", "."]\n')
+    effective = gate.checks_from(tmp_path, "preflight", gate.COMMIT_CHECKS)
+    assert effective == {"ruff lint": ["ruff", "check", "."]}
+
+
+def test_checks_from_falls_back_to_default_when_absent(tmp_path: Path) -> None:
+    """checks_from returns the default when the section is missing."""
+    assert gate.checks_from(tmp_path, "preflight", gate.COMMIT_CHECKS) == gate.COMMIT_CHECKS
+
+
+def test_checks_from_skips_non_list_entries(tmp_path: Path) -> None:
+    """A non-list check value is ignored; with none left, the default is returned."""
+    write_ralph(tmp_path, '[tool.ralph.preflight]\nbogus = "not a list"\n')
+    assert gate.checks_from(tmp_path, "preflight", gate.COMMIT_CHECKS) == gate.COMMIT_CHECKS
+
+
+def test_run_preflight_runs_config_preflight_checks(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """run_preflight runs the repo's [tool.ralph].preflight commands, not the built-in default."""
+    write_ralph(tmp_path, '[tool.ralph.preflight]\n"only" = ["true"]\n')
+    seen: dict[str, object] = {}
+
+    def spy(repo: Path, checks: dict[str, list[str]]) -> dict[str, list[str]]:
+        del repo
+        seen["checks"] = checks
+        return {"pass": [], "fail": []}
+
+    monkeypatch.setattr(gate, "run_checks", spy)
+    gate.run_preflight(tmp_path)
+    assert seen["checks"] == {"only": ["true"]}
+
+
+def test_run_gate_runs_config_preflight_plus_gate(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """With [tool.ralph].gate present, run_gate runs preflight + gate from config (union)."""
+    write_ralph(tmp_path, '[tool.ralph.preflight]\n"a" = ["x"]\n\n[tool.ralph.gate]\n"b" = ["y"]\n')
+    seen: dict[str, object] = {}
+
+    def spy(repo: Path, checks: dict[str, list[str]]) -> dict[str, list[str]]:
+        del repo
+        seen["checks"] = checks
+        return {"pass": [], "fail": []}
+
+    monkeypatch.setattr(gate, "run_checks", spy)
+    gate.run_gate(tmp_path)
+    assert seen["checks"] == {"a": ["x"], "b": ["y"]}
+
+
 # --------------------------------------------------------------------------- containment (loop only)
 
 

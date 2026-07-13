@@ -9,7 +9,9 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
+from typing import Any
 
 import typer
 from rich.console import Console
@@ -239,6 +241,66 @@ def check_for_bad_patterns(repo: Path) -> list[str]:
     return problems
 
 
+def load_ralph_table(repo: Path) -> dict[str, Any]:
+    """Read `[tool.ralph]` from the repo's pyproject.toml. GUARDED: any failure returns {} so the gate
+    falls back to the shipped COMMIT_CHECKS / FULL_CHECKS defaults above instead of breaking.
+
+    The heavy work -- merging harness defaults with the host's overrides, remapping paths, validating --
+    is a job for `harness install`, run ONCE and supervised. At runtime this does a dumb read of that
+    already-resolved block. Each preflight/gate is a fresh process, so one small local read is
+    unavoidable, and on unchanged valid bytes it is deterministic (the gate already reads local files --
+    git diffs, staged blobs -- every run). Guarding it means a bad read can NEVER take the gate down:
+    worst case it runs on the built-in defaults.
+
+    ALTERNATE we considered and rejected -- bake the resolved config into a generated module at install
+    and import it here to skip the read::
+
+        from harness import resolved_config     # written by `harness install`
+        return resolved_config.RALPH
+
+    That does NOT remove the runtime load (an import is also a file read), it swaps a TOML parse for
+    import failure surface (a stale .pyc), and it needs staleness detection (read pyproject each run to
+    know if the baked copy is current -- back to reading the file). It trades the parse for MORE risk,
+    not less. So: resolve once at install, guarded flat read at runtime.
+
+    Args:
+        repo: Repository root whose pyproject.toml may carry a `[tool.ralph]` table.
+
+    Returns:
+        The `[tool.ralph]` mapping, or {} when the file/table is absent, unreadable, or malformed.
+    """
+    try:
+        pyproject = repo / "pyproject.toml"
+        if not pyproject.is_file():
+            return {}
+        tool: Any = tomllib.loads(pyproject.read_text(encoding="utf-8")).get("tool")
+        ralph: Any = tool.get("ralph") if hasattr(tool, "get") else None
+        return ralph if hasattr(ralph, "items") else {}
+    except (OSError, ValueError):  # unreadable file or malformed TOML -> defaults, never crash the gate
+        return {}
+
+
+def checks_from(repo: Path, section: str, default: dict[str, list[str]]) -> dict[str, list[str]]:
+    """Effective check map for `[tool.ralph].<section>` in repo, or DEFAULT when absent/unusable.
+
+    Args:
+        repo: Repository root to read `[tool.ralph]` from.
+        section: The table name to read -- "preflight" or "gate".
+        default: The built-in check map to fall back to when the section is missing or empty.
+
+    Returns:
+        A name -> argv map read from the config section, or DEFAULT when it is absent or malformed.
+    """
+    table: Any = load_ralph_table(repo).get(section)
+    if not hasattr(table, "items"):
+        return default
+    built: dict[str, list[str]] = {}
+    for name, argv in table.items():
+        if hasattr(argv, "__iter__") and not isinstance(argv, str):
+            built[str(name)] = [str(part) for part in list(argv)]
+    return built or default
+
+
 def run_preflight(repo: Path) -> dict[str, list[str]]:
     """Pre-commit: lint (blocking) plus an informational format report. For agents in the loop also unstages
     forbidden filepaths and flags banned patterns + human-preferences not honored.
@@ -247,19 +309,22 @@ def run_preflight(repo: Path) -> dict[str, list[str]]:
         repo: Repository root to inspect and run checks against.
 
     Returns:
-        The COMMIT_CHECKS result with any containment problems appended to "fail" list.
+        The preflight-check result with any containment problems appended to "fail" list.
     """
-    return run_checks(repo, COMMIT_CHECKS)
+    return run_checks(repo, checks_from(repo, "preflight", COMMIT_CHECKS))
 
 
 def run_gate(repo: Path) -> dict[str, list[str]]:
     """Pre-push / CI: lint, types, pylint, security, pytest/hypothesis (blocking), complexipy, plus an
-    informational format report.
+    informational format report. Reads the repo's `[tool.ralph]` checks, else the shipped defaults.
 
     Args:
         repo: Repository root to run the full check suite against.
 
     Returns:
-        The FULL_CHECKS result bucketing each check name into "pass"/"fail" lists.
+        The full-check result bucketing each check name into "pass"/"fail" lists.
     """
-    return run_checks(repo, FULL_CHECKS)
+    gate_extra = checks_from(repo, "gate", {})
+    if not gate_extra:  # no [tool.ralph].gate -> run the shipped default full suite
+        return run_checks(repo, FULL_CHECKS)
+    return run_checks(repo, checks_from(repo, "preflight", COMMIT_CHECKS) | gate_extra)
