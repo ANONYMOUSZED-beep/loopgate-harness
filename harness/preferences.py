@@ -1,13 +1,23 @@
 """AST-based structural style checks for staged Python files.
 
-OPTIONAL for humans to use or edit! The functions below are examples to use. Or delete.
+WHY THIS FILE EXISTS: ruff, pylint, and pyright are strict here, yet a few real problems slip past all
+three. This file catches those in one AST walk over each staged file. Every check is ADDITIVE (no tool
+already flags it) and falls into one of two buckets -- know which bucket a check is in before you touch
+it:
 
-Agents in the loop cannot edit this file. It's in `FORBIDDEN_FILES` at `harness/gate.py`.
+  1. READABILITY smells the tools miss -- e.g. branching logic hidden in a lambda, a nested ternary.
+     These are safe to soften or drop if they do not fit your house style.
 
-Every check here earns its place by catching a real, standards-aligned smell that ruff, pylint, and
-pyright do NOT already flag -- not personal taste. If a rule those tools express covers it, use them
-instead and keep this file short. Add your own house rules by writing a one-node function and
-registering it in CHECKS.
+  2. SAFETY guards -- conservative rules that accept some false positives to stop a costly failure an
+     agent-in-the-loop can cause: an infinite `while` (continue_in_while_loop), a runtime arity crash
+     from a dynamic splat (dynamic_star_call), or dynamic runtime-state mutation
+     (objects_injected_into_runtime_memory). Do NOT remove a safety guard as "just style": the false
+     positives ARE the price of the guard, and the failure it prevents is worse than the friction.
+
+OPTIONAL for humans to use or edit. Agents in the loop cannot: this file is in `FORBIDDEN_FILES` at
+`harness/gate.py`. Add a house rule by writing a one-node function (look at ONE node, return a complaint
+or None) and registering it in CHECKS. If ruff/pylint/pyright already express a rule, use them instead
+and keep this file short.
 """
 
 from __future__ import annotations
@@ -48,17 +58,22 @@ def redundant_trailing_continue(node: ast.AST) -> str | None:
 
 
 def continue_in_while_loop(node: ast.AST) -> str | None:
-    """Flag a `continue` inside a `while` loop: it risks an infinite loop when it skips the statement
-    that advances the loop toward its exit condition. Static tools cannot prove loop progress, and in
-    the agent loop a runaway `while` is a costly hang -- so this errs conservative and flags every
-    `while` that contains a `continue`, even the safe ones.
+    """SAFETY GUARD (bucket 2) -- do not drop this as "style". Flag a `continue` inside a `while` loop.
+
+    A `while` ends only when its condition goes false, which takes a statement that advances toward that
+    condition (e.g. `i += 1`, `queue.pop()`). A `continue` can jump back to the top BEFORE that
+    statement runs, so the loop spins forever. A `for` is exempt: it always advances its iterator, so a
+    `continue` there cannot hang. No static tool proves loop progress, and in the agent loop a runaway
+    `while` is a costly hang -- so this errs conservative and flags EVERY `while` that contains a
+    `continue`, even safe ones. That false-positive rate is the accepted price of preventing the hang.
 
     Example:
-        while queue:              -> flagged: conservative; the continue may skip progress
-            item = queue.pop()
-            if skip(item):
+        i = 0
+        while i < n:              -> flagged, and here it IS the bug: continue skips `i += 1` -> hangs
+            if skip(i):
                 continue
-        for x in xs:              -> not this check's concern (a for always advances its iterator)
+            i += 1
+        for x in xs:              -> not flagged: a for always advances its iterator
             if skip(x):
                 continue
 
@@ -74,13 +89,16 @@ def continue_in_while_loop(node: ast.AST) -> str | None:
 
 
 def dynamic_star_call(node: ast.AST) -> str | None:
-    """Do not spread a variable into a call's positional arguments with `*`, e.g. `f(*items)`.
+    """SAFETY GUARD (bucket 2) -- do not drop this as "style". Do not spread a variable into a call's
+    positional arguments with `*`, e.g. `f(*items)`.
 
     When the spread is a variable, or a literal that itself spreads something (`f(*[1, *items])`), you
-    cannot see how many arguments `f` receives, and the call crashes if the length is wrong -- a runtime
-    error pyright does not reliably catch for a `*list`. Spreading a written-out, fixed-length list or
-    tuple, like `f(*[1, 2, 3])`, is fine because its length is plain to see. Only `*` is checked; `**`
-    keyword unpacking (`f(**opts)`) is a normal, readable idiom and is left alone.
+    cannot see how many arguments `f` receives, and the call raises TypeError at RUNTIME if the length
+    does not match `f`'s signature. pyright does not reliably catch this for a `*list` of unknown
+    length, so the crash ships. Spreading a written-out, fixed-length list or tuple, like
+    `f(*[1, 2, 3])`, is fine because its length is plain to see and checkable. Only `*` is checked; `**`
+    keyword unpacking (`f(**opts)`) is a normal, readable idiom and is left alone. This flags safe
+    forwarding (`fn(*args)`) too -- the accepted price of catching the arity crash class.
 
     Example:
         f(*items)        -> flagged: 'items' could be any length

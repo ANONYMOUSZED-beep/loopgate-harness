@@ -157,13 +157,17 @@ looks green.
   its purpose is obvious), and `gate.py` imports it **from the user's project** (configurable path),
   not from the wheel — otherwise a pip-installed user can't edit it.
 - **`test_preferences.py` is colocated next to `preferences.py`.**
-- **Messaging is the docstrings** in `preferences.py` and `test_preferences.py` — no extra copy.
-- **Default check set (see review):** ship the broadly-safe checks active — `lazy_assert`,
-  `objects_injected_into_runtime_memory`, `complex_comprehension`, `pointless_class` (and
-  `lazy_any_type_hints` if you want the strict-typing default) — and ship the opinionated ones
-  **present but commented out** as labeled examples: `function_argument_assignment_underscore_lead`
-  (flags the universal `_` throwaway — do not default-on), `lambda_found`, `hidden_signature_star_args`,
-  `dynamic_star_call`, and the while-loop half of `chaotic_continue_statements`.
+- **`test_properties.py` ships alongside them too**, as the canonical Hypothesis-test example (it is how
+  to set up property tests, not only how preferences is tested). It is reference/example material and
+  stays OUT of the user's *enforced* testpaths and coverage (per §7 — users don't inherit our tests).
+- **Messaging is the docstrings** in `preferences.py`/`test_preferences.py` — no extra copy. The module
+  docstring splits checks into two buckets and says which may be softened.
+- **Default check set:** every shipped check is additive (no tool already flags it) and is either a
+  READABILITY check (safe to soften: `overcomplex_lambda`, `nested_ternary`, `complex_comprehension`,
+  `pointless_class`, `redundant_trailing_continue`, `lazy_any_type_hints`, `lazy_assert`) or a SAFETY
+  GUARD (deliberate, conservative, do not drop as "style": `continue_in_while_loop` = infinite loop,
+  `dynamic_star_call` = runtime arity crash, `objects_injected_into_runtime_memory` = runtime-state
+  mutation). No check ships commented out (that trips ruff ERA); unwanted ones are deleted, not hidden.
 
 ---
 
