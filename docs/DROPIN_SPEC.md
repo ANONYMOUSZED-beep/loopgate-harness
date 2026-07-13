@@ -165,10 +165,14 @@ looks green.
   the safety net that makes editing checks safe. This is NOT a contradiction with §7 — the line is
   OWNERSHIP. Machinery tests (§7) cover installed-package code the user doesn't own, so they stay out;
   preferences tests cover the user's own copied-in file, so they run.
-- **`test_properties.py` doubles as the canonical Hypothesis example.** It is mixed: its preferences
-  property tests cover the user's `preferences.py`; its gate property tests exercise the installed
-  `harness.gate` (harmless — they pass and demonstrate the pattern; harness code isn't in the user's
-  coverage source). Split the two only if purity is wanted later.
+- **`test_properties.py` earns its place as a real test, not just the Hypothesis example.** Its
+  preferences property tests cover the user's `preferences.py`. Its gate property tests are NOT "testing
+  internals" — they verify that the user's own `[tool.ralph]` containment config (forbidden
+  patterns/files) is actually ENFORCED, a config-driven contract worth a regression net since the user
+  edits that config (the banned-pattern property reads the resolved forbidden set, so it adapts to the
+  user's config). The ownership line is LOGIC vs CONFIG+BEHAVIOR: the scan/eject *logic* is
+  installed-package code (not in the user's coverage source, so they don't maintain it), but the
+  *behavior of their config* is theirs to verify. It also doubles as the canonical Hypothesis example.
 - **Messaging is the docstrings** in `preferences.py`/`test_preferences.py` — no extra copy. The module
   docstring splits checks into two buckets and says which may be softened.
 - **Default check set:** every shipped check is additive (no tool already flags it) and is either a
