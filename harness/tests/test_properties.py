@@ -9,7 +9,7 @@ This file keeps Hypothesis tests and the small example-based tests that share th
 
 Covered behavior:
   * banned-pattern scanning in gate.run_non_human_checks
-  * preferences.py checks for names, classes, comprehensions, and continue
+  * preferences.py checks for classes, comprehensions, lambdas, ternaries, and trailing continue
   * regression coverage for casefold-colliding forbidden paths in gate.py
 
 Hypothesis persistence: Do not set database=None by default. Local runs use Hypothesis's example
@@ -25,15 +25,13 @@ not use function-scoped fixtures with @given; patch per-example state inside hel
 from __future__ import annotations
 
 import importlib
-import keyword
-import string
 import sys
 from collections.abc import Callable
 from pathlib import Path
 from unittest import mock
 
 import pytest
-from hypothesis import assume, example, given, settings
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 from harness import gate
@@ -47,21 +45,6 @@ except ImportError:
 
 # Patterns in a deterministic order so hypothesis shrinks toward the first entry predictably.
 BANNED_PATTERNS = sorted(gate.FORBIDDEN_PATTERNS)
-IDENTIFIER_START = string.ascii_letters + "_"
-IDENTIFIER_REST = IDENTIFIER_START + string.digits
-
-
-@st.composite
-def identifiers(draw: st.DrawFn) -> str:
-    """Draw a valid ASCII Python identifier that is not a keyword."""
-    first = draw(st.sampled_from(IDENTIFIER_START))
-    rest = draw(st.text(alphabet=IDENTIFIER_REST, max_size=24))
-    name = first + rest
-    assume(not keyword.iskeyword(name))
-    return name
-
-
-IDENTIFIERS = identifiers()
 
 
 # ============================================================ banned-pattern scan (gate) helpers
@@ -189,25 +172,26 @@ def test_flags_skips_when_preferences_absent() -> None:
         flags("x = 1\n", "anything")
 
 
-# --------------------------------------------------------------------- underscore-lead identifier rule
+# --------------------------------------------------------------------------- new preferences checks
 
 
-@given(name=IDENTIFIERS)
-def test_underscore_lead_flagged_iff_leading_underscore_not_dunder(name: str) -> None:
-    """An assignment target trips the underscore rule IFF it starts with '_' and does not end with '__'.
-    Covers the whole identifier domain, including dunders and lone '_', in one property.
-    """
-    expected = name.startswith("_") and not name.endswith("__")
-    assert flags(f"{name} = 1\n", "starts with underscore") is expected
+def test_trailing_continue_flagged_but_guard_continue_is_not() -> None:
+    """A continue that is a loop body's last statement is flagged; a guard continue inside an if is not."""
+    assert flags("for x in xs:\n    work(x)\n    continue\n", "Redundant 'continue'")
+    guard = "for x in xs:\n    if bad(x):\n        continue\n    work(x)\n"
+    assert not flags(guard, "Redundant 'continue'")
 
 
-@given(name=IDENTIFIERS)
-def test_underscore_rule_holds_for_function_and_argument_names(name: str) -> None:
-    """The same underscore rule applies to function names and argument names, not just assignments."""
-    assume(not name.endswith("__"))  # keep dunder methods/args (__init__ etc.) out of this slice
-    expected = name.startswith("_")
-    assert flags(f"def {name}():\n    return 1\n", "starts with underscore") is expected
-    assert flags(f"def f({name}):\n    return {name}\n", "starts with underscore") is expected
+def test_overcomplex_lambda_flagged_but_plain_projection_is_not() -> None:
+    """A lambda whose body branches is flagged; a plain projection lambda is not."""
+    assert flags("sorted(xs, key=lambda x: a if x else b)\n", "branching/boolean logic")
+    assert not flags("sorted(xs, key=lambda x: x.rank)\n", "branching/boolean logic")
+
+
+def test_nested_ternary_flagged_but_single_ternary_is_not() -> None:
+    """A ternary nested inside another is flagged; a single ternary is not."""
+    assert flags("value = a if p else b if q else c\n", "Nested ternary")
+    assert not flags("value = a if p else b\n", "Nested ternary")
 
 
 # ------------------------------------------------------------------------------- pointless-class rule
@@ -287,62 +271,6 @@ def test_complex_comprehension_flagged_iff_multi_generator_with_filter(case: tup
     """
     source, should_flag = case
     assert flags(source, "Overly complex comprehension") is should_flag
-
-
-# --------------------------------------------------------------------------- chaotic-continue rule
-
-
-@st.composite
-def nested_continue_source(draw: st.DrawFn) -> str:
-    """Draw a `continue` wrapped in an outer `for` plus TWO-to-four more if/for blocks.
-
-    The rule allows one `if` guard directly inside a loop (`for: if: continue`), so to always be
-    over-nested we stack at least two blocks below the outer loop.
-
-    Args:
-        draw: Hypothesis draw callable.
-
-    Returns:
-        Source whose `continue` sits at least two if/for blocks below its enclosing loop, so the
-        over-nesting rule always flags it.
-    """
-    depth = draw(st.integers(min_value=2, max_value=4))
-    blocks = draw(st.lists(st.sampled_from(["if cond", "for i in xs"]), min_size=depth, max_size=depth))
-
-    lines = ["for outer in items:"]  # an outer loop the continue always belongs to
-    indent = "    "
-    for block in blocks:
-        lines.append(f"{indent}{block}:")
-        indent += "    "
-    lines.append(f"{indent}continue")
-    return "\n".join(lines) + "\n"
-
-
-@given(source=nested_continue_source())
-def test_continue_nested_under_stacked_blocks_is_flagged(source: str) -> None:
-    """A `continue` stacked two or more if/for blocks below its enclosing loop is flagged as overly
-    nested, whatever mix of if/for those blocks are.
-    """
-    assert flags(source, "Overly-nested 'continue'")
-
-
-def test_single_if_guard_in_a_loop_is_not_flagged() -> None:
-    """The common, readable `for ...: if ...: continue` (one if guard in one loop) is NOT over-nested."""
-    assert not flags("for i in items:\n    if skip:\n        continue\n", "Overly-nested 'continue'")
-
-
-def test_shallow_continue_in_single_loop_is_not_flagged() -> None:
-    """Control (example, not property): a `continue` directly in one `for` -- parent For, grandparent
-    module -- is not overly nested, so it is not flagged.
-    """
-    assert not flags("for x in items:\n    continue\n", "Overly-nested 'continue'")
-
-
-def test_continue_in_while_loop_is_flagged() -> None:
-    """Control (example): a `continue` anywhere inside a while loop is flagged (freeze risk), a separate
-    branch from the nested-if detection.
-    """
-    assert flags("while cond:\n    continue\n", "while loop banned")
 
 
 # ============================================================ casefold path-collision ejection (gate)

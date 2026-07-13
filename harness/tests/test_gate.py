@@ -370,10 +370,10 @@ def test_preflight_flags_weird_case_banned_patterns(
 def test_preflight_flags_preferences_break_under_loop(
     monkeypatch: pytest.MonkeyPatch, git_repo: Path
 ) -> None:
-    """A staged Python file that breaks a preference (underscore name) is flagged."""
+    """A staged Python file that breaks a preference (nested ternary) is flagged."""
     monkeypatch.setenv("RALPH_LOOP", "1")
-    stage(git_repo, "src/mod.py", "_bad = 1\n")
-    assert any("'_bad'" in problem for problem in containment_fail(git_repo))
+    stage(git_repo, "src/mod.py", "value = a if b else c if d else e\n")
+    assert any("Nested ternary" in problem for problem in containment_fail(git_repo))
 
 
 def test_preflight_judges_staged_not_working_tree(monkeypatch: pytest.MonkeyPatch, git_repo: Path) -> None:
@@ -471,9 +471,9 @@ def test_check_for_bad_patterns_ignores_markdown_prose(git_repo: Path) -> None:
 
 def test_check_for_bad_patterns_appends_a_preference_violation(git_repo: Path) -> None:
     """A staged .py file that breaks a preference contributes its violation to the returned problems."""
-    stage(git_repo, "src/mod.py", "_bad = 1\n")  # lone-underscore name trips a preference
+    stage(git_repo, "src/mod.py", "value = a if b else c if d else e\n")  # nested ternary trips a preference
     problems = gate.check_for_bad_patterns(git_repo)
-    assert any("'_bad'" in problem for problem in problems)
+    assert any("Nested ternary" in problem for problem in problems)
 
 
 def test_check_for_bad_patterns_clean_staged_file_has_no_problems(git_repo: Path) -> None:
