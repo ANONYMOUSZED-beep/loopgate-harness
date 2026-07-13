@@ -84,6 +84,50 @@ def test_non_continue_node_not_flagged() -> None:
     assert complaints("redundant_trailing_continue", "for x in xs:\n    work(x)\n") == []
 
 
+# --------------------------------------------------------------------------- continue in while loop
+
+
+def test_continue_in_while_loop_flagged() -> None:
+    """A continue anywhere inside a while loop is flagged (infinite-loop risk)."""
+    assert len(complaints("continue_in_while_loop", "while c:\n    if x:\n        continue\n")) == 1
+
+
+def test_while_without_continue_not_flagged() -> None:
+    """A while loop with no continue is fine."""
+    assert complaints("continue_in_while_loop", "while c:\n    step()\n") == []
+
+
+def test_continue_in_for_loop_not_flagged_by_while_check() -> None:
+    """The while-loop check ignores a continue in a for loop (a for always advances its iterator)."""
+    assert complaints("continue_in_while_loop", "for x in xs:\n    continue\n") == []
+
+
+# --------------------------------------------------------------------------- dynamic star call
+
+
+def test_dynamic_star_call_flagged() -> None:
+    """Splatting a non-literal sequence (a name, or a literal containing a '*') into a call is flagged."""
+    assert len(complaints("dynamic_star_call", "f(*my_list)\n")) == 1
+    assert len(complaints("dynamic_star_call", "f(*[1, *items])\n")) == 1
+    assert len(complaints("dynamic_star_call", "f(*(1, *items))\n")) == 1
+
+
+def test_literal_star_call_and_double_star_not_flagged() -> None:
+    """A fixed-shape list/tuple literal splat is fine, and '**' keyword unpacking in a call is allowed."""
+    assert complaints("dynamic_star_call", "f(*[1, 2, 3])\n") == []
+    assert complaints("dynamic_star_call", "f(*(1, 2))\n") == []
+    assert complaints("dynamic_star_call", "f(**kwargs)\n") == []
+    assert complaints("dynamic_star_call", "f(a, b)\n") == []
+    assert complaints("dynamic_star_call", "f(*[])\n") == []  # empty literal is a fixed (zero) length
+
+
+def test_dynamic_star_flagged_alongside_normal_args_and_on_methods() -> None:
+    """A normal argument beside the splat does not excuse it, and method calls (obj.m(*x)) are calls too."""
+    assert len(complaints("dynamic_star_call", "f(a, *rest)\n")) == 1  # normal arg + dynamic splat
+    assert len(complaints("dynamic_star_call", "obj.method(*rest)\n")) == 1  # attribute call
+    assert len(complaints("dynamic_star_call", "f(*xs, *ys)\n")) == 1  # returns on the first splat
+
+
 # --------------------------------------------------------------------------- overcomplex lambda
 
 

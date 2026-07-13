@@ -47,6 +47,65 @@ def redundant_trailing_continue(node: ast.AST) -> str | None:
     return None
 
 
+def continue_in_while_loop(node: ast.AST) -> str | None:
+    """Flag a `continue` inside a `while` loop: it risks an infinite loop when it skips the statement
+    that advances the loop toward its exit condition. Static tools cannot prove loop progress, and in
+    the agent loop a runaway `while` is a costly hang -- so this errs conservative and flags every
+    `while` that contains a `continue`, even the safe ones.
+
+    Example:
+        while queue:              -> flagged: conservative; the continue may skip progress
+            item = queue.pop()
+            if skip(item):
+                continue
+        for x in xs:              -> not this check's concern (a for always advances its iterator)
+            if skip(x):
+                continue
+
+    Args:
+        node: One piece of the parsed code to look at.
+
+    Returns:
+        A message when a while loop contains a continue, otherwise None.
+    """
+    if isinstance(node, ast.While) and any(isinstance(child, ast.Continue) for child in ast.walk(node)):
+        return "'continue' in a while loop risks an infinite loop; ensure the loop makes progress"
+    return None
+
+
+def dynamic_star_call(node: ast.AST) -> str | None:
+    """Do not spread a variable into a call's positional arguments with `*`, e.g. `f(*items)`.
+
+    When the spread is a variable, or a literal that itself spreads something (`f(*[1, *items])`), you
+    cannot see how many arguments `f` receives, and the call crashes if the length is wrong -- a runtime
+    error pyright does not reliably catch for a `*list`. Spreading a written-out, fixed-length list or
+    tuple, like `f(*[1, 2, 3])`, is fine because its length is plain to see. Only `*` is checked; `**`
+    keyword unpacking (`f(**opts)`) is a normal, readable idiom and is left alone.
+
+    Example:
+        f(*items)        -> flagged: 'items' could be any length
+        f(*[1, *items])  -> flagged: the list grows with 'items'
+        f(*[1, 2, 3])    -> fine: exactly three arguments always
+        f(**kwargs)      -> left alone: keyword unpacking is a normal pattern
+
+    Args:
+        node: One piece of the parsed code to look at.
+
+    Returns:
+        A message when a `*` argument is not a plain, fixed-length list or tuple, otherwise None.
+    """
+    if isinstance(node, ast.Call):
+        for arg in node.args:
+            # A '*' spread is fine only on a written-out list/tuple whose length you can see.
+            # A variable, or a literal that spreads something inside (like [1, *more]), hides it.
+            if isinstance(arg, ast.Starred) and not (
+                isinstance(arg.value, ast.List | ast.Tuple)
+                and not any(isinstance(element, ast.Starred) for element in arg.value.elts)
+            ):
+                return "Dynamic '*' call hides positional arguments; pass explicit arguments"
+    return None
+
+
 def overcomplex_lambda(node: ast.AST) -> str | None:
     """Flag a lambda whose body carries branching or boolean logic (a conditional or and/or chain).
     Ruff E731 only catches a lambda assigned to a name; a `key=lambda x: a if c else b` slips past it.
@@ -187,6 +246,8 @@ def complex_comprehension(node: ast.AST) -> str | None:
 # To add a style rule: write a dumb one-node function above and register it here under its kind.
 CHECKS: dict[str, Check] = {
     "redundant_trailing_continue": redundant_trailing_continue,
+    "continue_in_while_loop": continue_in_while_loop,
+    "dynamic_star_call": dynamic_star_call,
     "overcomplex_lambda": overcomplex_lambda,
     "nested_ternary": nested_ternary,
     "pointless_class": pointless_class,
